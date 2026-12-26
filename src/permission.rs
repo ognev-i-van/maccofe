@@ -30,6 +30,7 @@ rm -f "$rule"
 
 /// There is one rule per Mac. Another user's running copy needs its rule to restore sleep.
 const COMMON: &str = r#"set -e
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 rule=/etc/sudoers.d/maccofe
 pmset=/usr/bin/pmset
@@ -45,9 +46,10 @@ pub enum Action {
     Revoke,
 }
 
-/// Whether the app may switch the flag without a password.
+/// Whether the app may switch the flag without a password. Tried for real, because `sudo -l`
+/// also lists commands that need one. Call only when the flag is off or has to be cleared.
 pub fn granted() -> bool {
-    let command = ["-n", "-l", "/usr/bin/pmset", "-a", "disablesleep", "1"];
+    let command = ["-n", "/usr/bin/pmset", "-a", "disablesleep", "0"];
     run("/usr/bin/sudo", &command).is_ok()
 }
 

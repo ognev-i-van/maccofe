@@ -22,8 +22,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/image"
 ./bundle.sh "$work/image" target/dmg-build/release/maccofe
-if grep -r -a -l -e "$HOME" -e "$PWD" -e "/Users/" "$work/image"; then
-    echo "The files above contain local paths, the image was not built." >&2
+if grep -r -a -l -e "$HOME" -e "$PWD" -e "/Users/" -e "$(id -un)" "$work/image"; then
+    echo "The files above contain local paths or the user name, the image was not built." >&2
     exit 1
 fi
 /usr/bin/codesign --verify --strict "$work/image/MacCofe.app"

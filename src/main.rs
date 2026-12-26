@@ -53,6 +53,8 @@ struct Mode {
     watchdog: Option<Watchdog>,
     /// The password window that is open now.
     request: Option<Request>,
+    /// The permission was asked for to turn the mode on, not to clear a stuck flag.
+    turn_on_when_granted: bool,
     /// The permission is revoked, nothing is left to do.
     finished: bool,
     log: Log,
@@ -71,6 +73,7 @@ impl Mode {
             note: None,
             watchdog: None,
             request: None,
+            turn_on_when_granted: false,
             finished: false,
             log: Log::open(),
             logged_at: None,
@@ -150,10 +153,15 @@ impl Mode {
         // Act on the icon the user saw, even if the check changes the state.
         let was_on = self.on;
         self.check();
+        if self.finished {
+            return false;
+        }
         if was_on {
             if self.on {
                 self.turn_off("вручную", false);
             }
+            // The flag was set by someone else and cannot be cleared without the permission.
+            return self.pending.is_some() && self.request.is_none() && !permission::granted();
         } else if !self.on && self.request.is_none() {
             if self.blocker().is_none() && !permission::granted() {
                 return true;
@@ -169,6 +177,7 @@ impl Mode {
         if self.request.is_some() {
             return;
         }
+        self.turn_on_when_granted = !self.on;
         if action == Action::Revoke && (self.on || self.pending.is_some()) {
             self.turn_off("удаление разрешения", false);
         }
@@ -196,7 +205,7 @@ impl Mode {
             (Ok(()), Action::Grant) => {
                 self.log.write("разрешение получено");
                 self.refresh();
-                if !self.on {
+                if self.turn_on_when_granted && !self.on {
                     self.turn_on();
                 }
             }
