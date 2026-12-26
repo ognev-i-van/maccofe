@@ -1,0 +1,11 @@
+[package]
+name = "maccofe"
+version = "0.1.0"
+edition = "2024"
+description = "macOS menu bar app that keeps a MacBook running with the lid closed"
+repository = "https://github.com/ognev-i-van/maccofe"
+
+[dependencies]
+objc2 = "0.6.5"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
