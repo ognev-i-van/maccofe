@@ -35,7 +35,8 @@ fn describe(reason: Reason) -> &'static str {
 /// A switch-off that has not been completed yet. Retried on every check.
 struct Pending {
     reason: String,
-    sleep: bool,
+    /// Battery, heat or sensors: a closed lid means sleep even with an external display.
+    cutoff: bool,
 }
 
 struct Mode {
@@ -90,17 +91,27 @@ impl Mode {
     }
 
     fn check(&mut self) {
+        let was_on = self.on;
         self.refresh();
         let lid_was_closed = self.lid_was_closed;
         self.lid_was_closed = self.now.lid_closed.or(lid_was_closed);
         self.failures = if self.now.complete() { 0 } else { self.failures + 1 };
 
-        if self.pending.is_some() {
+        let decision = policy::decide(&self.input(lid_was_closed));
+        if let Some(pending) = &mut self.pending {
+            pending.cutoff |= matches!(decision, Decision::OffAndSleep(_));
             self.finish_turning_off();
             return;
         }
+        if was_on && !self.on {
+            return self.turn_off("флаг снят другой программой", false);
+        }
         if !self.on {
             return;
+        }
+        if !was_on {
+            self.note = None;
+            self.log.write("включено другой программой");
         }
         if lid_was_closed == Some(false) && self.now.lid_closed == Some(true) {
             self.log.write("крышка закрыта, гашу экран");
@@ -108,13 +119,13 @@ impl Mode {
                 self.log.write(&format!("экран не погашен: {e}"));
             }
         }
-        match policy::decide(&self.input(lid_was_closed)) {
+        match decision {
             Decision::Keep => {}
             Decision::Off(reason) => return self.turn_off(describe(reason), false),
             Decision::OffAndSleep(reason) => return self.turn_off(describe(reason), true),
         }
         if let Err(e) = self.ensure_watchdog() {
-            return self.turn_off(&e, self.now.lid_closed.unwrap_or(true));
+            return self.turn_off(&e, true);
         }
         if self.logged_at.is_none_or(|at| at.elapsed() >= LOG_EVERY) {
             self.log_readings();
@@ -122,10 +133,14 @@ impl Mode {
     }
 
     fn toggle(&mut self) {
-        self.refresh();
-        if self.on || self.pending.is_some() {
-            self.turn_off("вручную", false);
-        } else {
+        // Act on the icon the user saw, even if the check changes the state.
+        let was_on = self.on;
+        self.check();
+        if was_on {
+            if self.on {
+                self.turn_off("вручную", false);
+            }
+        } else if !self.on {
             self.turn_on();
         }
     }
@@ -151,27 +166,24 @@ impl Mode {
             Err(e) => {
                 let note = format!("Не включено: {e}");
                 self.log.write(&note);
+                self.note = Some(note);
                 // The command may have worked even though it was not confirmed.
                 if blocker.is_none() && system::flag() != Some(false) {
-                    self.turn_off("включение не подтвердилось", false);
+                    self.turn_off(&format!("включение не подтвердилось, {e}"), false);
                 }
-                self.note = Some(note);
             }
         }
     }
 
-    fn turn_off(&mut self, reason: &str, sleep: bool) {
+    fn turn_off(&mut self, reason: &str, cutoff: bool) {
         self.log.write(&format!("выключаю: {reason}"));
         self.log_readings();
-        self.pending = Some(Pending { reason: reason.to_owned(), sleep });
+        self.pending = Some(Pending { reason: reason.to_owned(), cutoff });
         self.finish_turning_off();
     }
 
     fn finish_turning_off(&mut self) {
-        let Some(pending) = &mut self.pending else { return };
-        // The lid may have been opened between retries.
-        pending.sleep &= self.now.lid_closed != Some(false);
-
+        let Some(pending) = &self.pending else { return };
         if let Err(e) = system::set_flag(false) {
             let note = Some(format!("Не выключено ({}): {e}", pending.reason));
             // Retried every two seconds: log only a new error.
@@ -183,7 +195,9 @@ impl Mode {
         }
         self.on = false;
         self.note = Some(format!("Выключено: {}", pending.reason));
-        if pending.sleep {
+        // The lid may have moved while the flag was being cleared.
+        let lid_closed = system::read().lid_closed;
+        if policy::sleep_after_off(lid_closed, pending.cutoff, system::lid_sleeps()) {
             self.log.write("флаг снят, усыпляю");
             if let Err(e) = system::sleep_now() {
                 self.log.write(&format!("сон не начался: {e}"));
@@ -193,6 +207,15 @@ impl Mode {
             self.log.write("флаг снят");
         }
         self.pending = None;
+    }
+
+    /// Refuses to quit while the flag is known to be stuck: the cup would disappear
+    /// and nothing would show that the Mac cannot sleep.
+    fn may_quit(&mut self) -> bool {
+        if system::flag() != Some(false) {
+            self.turn_off("выход", false);
+        }
+        system::flag() != Some(true)
     }
 
     fn quit(&mut self) {
@@ -269,6 +292,15 @@ define_class!(
         fn tick(&self, _: &NSTimer) {
             self.ivars().mode.borrow_mut().check();
             self.show();
+        }
+
+        #[unsafe(method(quit:))]
+        fn quit(&self, _: &NSObject) {
+            let may_quit = self.ivars().mode.borrow_mut().may_quit();
+            self.show();
+            if may_quit {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
         }
 
         #[unsafe(method(clicked:))]
@@ -353,8 +385,7 @@ impl Delegate {
             item
         };
         {
-            let mut mode = self.ivars().mode.borrow_mut();
-            mode.refresh();
+            let mode = self.ivars().mode.borrow();
             add(mode.status());
             let charge = mode.now.charge.map_or("неизвестен".to_owned(), |c| format!("{c}%"));
             let plugged = if mode.now.plugged_in == Some(true) { ", на зарядке" } else { "" };
@@ -363,14 +394,13 @@ impl Delegate {
                 add(note);
             }
         }
-        self.show();
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         let quit = add("Выход");
         quit.setEnabled(true);
-        // SAFETY: NSApplication implements `terminate:`.
+        // SAFETY: `quit:` takes one object; the delegate lives as long as the app.
         unsafe {
-            quit.setTarget(Some(&NSApplication::sharedApplication(mtm)));
-            quit.setAction(Some(sel!(terminate:)));
+            quit.setTarget(Some(self));
+            quit.setAction(Some(sel!(quit:)));
         }
 
         // With a menu attached the click opens it instead of calling `clicked:`.

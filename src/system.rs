@@ -82,6 +82,11 @@ pub fn flag() -> Option<bool> {
     registry(c"IOPMrootDomain", ns_string!("SleepDisabled")).map(|v| v != 0)
 }
 
+/// What the system does by itself when the lid is closed and the flag is off.
+pub fn lid_sleeps() -> bool {
+    registry(c"IOPMrootDomain", ns_string!("AppleClamshellCausesSleep")).is_none_or(|v| v != 0)
+}
+
 /// Runs a command, but never blocks the battery and heat checks for long.
 fn run(program: &str, args: &[&str]) -> Result<(), String> {
     let mut child = Command::new(program)
@@ -123,6 +128,11 @@ pub fn set_flag(on: bool) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(2);
     while flag() != Some(on) {
         if Instant::now() > deadline {
+            // Unreadable, but the command worked: an error here would block the sleep
+            // that must follow. If the flag is still set, `sleepnow` fails and is retried.
+            if !on && flag().is_none() {
+                return Ok(());
+            }
             return Err("система не приняла флаг сна".to_owned());
         }
         sleep(Duration::from_millis(20));
@@ -139,18 +149,25 @@ pub fn sleep_now() -> Result<(), String> {
 }
 
 /// Clears the flag when this process dies, even after `kill -9`: the kernel closes
-/// our end of the pipe and `cat` returns.
+/// our end of the pipe and `cat` returns. Then it sends a Mac with a closed lid to sleep,
+/// because nothing watches the battery and heat any more.
 pub struct Watchdog(Child);
 
 impl Watchdog {
     pub fn start() -> Result<Self, String> {
-        Self::with_cleanup("/usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0")
+        Self::with_cleanup(
+            r#"/usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0
+            sleep 1
+            state=$(/usr/sbin/ioreg -r -c IOPMrootDomain -d 1)
+            case $state in *'"AppleClamshellState" = Yes'*) ;; *) exit ;; esac
+            case $state in *'"AppleClamshellCausesSleep" = Yes'*) exec /usr/bin/pmset sleepnow ;; esac"#,
+        )
     }
 
     fn with_cleanup(cleanup: &str) -> Result<Self, String> {
         Command::new("/bin/sh")
             .arg("-c")
-            .arg(format!(r#"trap "" HUP INT TERM; cat >/dev/null; exec {cleanup}"#))
+            .arg(format!(r#"trap "" HUP INT TERM; cat >/dev/null; {cleanup}"#))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

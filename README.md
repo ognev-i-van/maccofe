@@ -34,7 +34,7 @@ The log is in `~/Library/Logs/MacCofe.log`.
 
 ## If the Mac does not sleep
 
-The flag is cleared on quit and after a crash. It can survive a sudden power loss or a kernel panic. Start MacCofe again, or clear it by hand:
+The flag is cleared on quit and after a crash. If it cannot be cleared, the app stays open and shows the error in its menu. The flag can survive a sudden power loss or a kernel panic. Start MacCofe again, or clear it by hand:
 
 ```sh
 sudo pmset -a disablesleep 0

@@ -52,6 +52,19 @@ pub fn decide(i: &Input) -> Decision {
     }
 }
 
+/// Whether to request sleep once the flag is cleared. Clearing it does not put
+/// a Mac with a closed lid to sleep by itself.
+///
+/// `lid_sleeps` is what the system would do with a closed lid. It is false at a desk
+/// with an external display, where only a cutoff may force sleep.
+pub fn sleep_after_off(lid_closed: Option<bool>, cutoff: bool, lid_sleeps: bool) -> bool {
+    match lid_closed {
+        Some(false) => false,
+        Some(true) => cutoff || lid_sleeps,
+        None => cutoff,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -96,6 +109,16 @@ mod tests {
     fn heat() {
         assert_eq!(decide(&Input { critical_heat: true, ..CLOSED }), OffAndSleep(Overheated));
         assert_eq!(decide(&Input { critical_heat: true, ..OPEN }), Off(Overheated));
+    }
+
+    #[test]
+    fn sleep_follows_the_lid_after_the_flag_is_cleared() {
+        assert!(!sleep_after_off(Some(false), true, true));
+        assert!(sleep_after_off(Some(true), true, false));
+        assert!(sleep_after_off(Some(true), false, true));
+        assert!(!sleep_after_off(Some(true), false, false));
+        assert!(sleep_after_off(None, true, false));
+        assert!(!sleep_after_off(None, false, true));
     }
 
     #[test]
