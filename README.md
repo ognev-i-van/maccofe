@@ -22,6 +22,8 @@ You can skip `maccofe setup`: the app asks for the same permission on the first 
 
 Needs Rust and the Xcode Command Line Tools. `./install.sh` builds the app, copies it to `/Applications`, adds the same rule and starts the app.
 
+`./dmg.sh` builds a disk image in `target`, for Apple silicon only.
+
 ## Use
 
 - **Click the cup** to turn the mode on or off. An orange steaming cup means the Mac will not sleep, an outlined cup means normal sleep.
