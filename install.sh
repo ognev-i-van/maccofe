@@ -24,8 +24,9 @@ cargo build --release --locked
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 built=$work/MacCofe.app
-mkdir -p "$built/Contents/MacOS"
+mkdir -p "$built/Contents/MacOS" "$built/Contents/Resources"
 cp Info.plist "$built/Contents/"
+cp resources/MacCofe.icns "$built/Contents/Resources/"
 cp target/release/maccofe "$built/Contents/MacOS/"
 codesign --force --sign - "$built"
 

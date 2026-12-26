@@ -8,6 +8,8 @@
 	<string>io.github.ognev-i-van.maccofe</string>
 	<key>CFBundleName</key>
 	<string>MacCofe</string>
+	<key>CFBundleIconFile</key>
+	<string>MacCofe.icns</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
