@@ -5,6 +5,8 @@ set -eu
 app=/Applications/MacCofe.app
 rule=/etc/sudoers.d/maccofe
 pmset=/usr/bin/pmset
+# A running copy in /Applications or in Homebrew.
+process='^/[^ ]*/MacCofe\.app/Contents/MacOS/maccofe$'
 
 if [ "$(id -u)" -eq 0 ]; then
     echo "Run without sudo: MacCofe works for the current user." >&2
@@ -13,23 +15,35 @@ fi
 
 flag_is() { /usr/sbin/ioreg -r -c IOPMrootDomain -d 1 | grep -q "\"SleepDisabled\" = $1"; }
 
+# There is one rule per Mac. Replacing or deleting the rule of another user would leave
+# their running copy unable to restore sleep.
+check_owner() {
+    echo "An administrator password may be needed for $rule"
+    sudo -v
+    if sudo test -e "$rule" && ! sudo grep -q "^$(id -un) " "$rule"; then
+        echo "$rule belongs to another user, who has to run: maccofe remove" >&2
+        exit 1
+    fi
+}
+
 start() {
     [ -e "$rule" ] || echo "MacCofe cannot turn on yet, run: maccofe setup" >&2
     open "$app"
 }
 
 setup() {
+    check_owner
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
     echo "$(id -un) ALL=(root) NOPASSWD: $pmset -a disablesleep 0, $pmset -a disablesleep 1" >"$work/rule"
     /usr/sbin/visudo -cf "$work/rule"
-    echo "Administrator password is needed to install $rule"
     sudo /usr/bin/install -o root -g wheel -m 0440 "$work/rule" "$rule"
 
     # Forget the password just entered, so that only the new rule can pass this check.
-    # Setting the current value again changes nothing for a running copy.
+    # Keep the value for a running copy that is turned on, otherwise clear a stuck flag.
     sudo -k
-    if flag_is Yes; then value=1; else value=0; fi
+    value=0
+    if flag_is Yes && pgrep -U "$(id -u)" -f "$process" >/dev/null; then value=1; fi
     if ! sudo -n "$pmset" -a disablesleep "$value"; then
         echo "The rule in $rule does not work." >&2
         exit 1
@@ -37,20 +51,23 @@ setup() {
     echo "MacCofe may now switch the sleep flag."
 }
 
-# Quits every running copy, wherever it is installed. Its watchdog clears the flag.
 quit() {
-    if pkill -U "$(id -u)" -f '^/[^ ]*/MacCofe\.app/Contents/MacOS/maccofe$'; then sleep 2; fi
+    if pkill -U "$(id -u)" -f "$process"; then sleep 2; fi
+    # The watchdog clears the flag, but only while the rule works.
+    if ! flag_is No; then
+        sudo "$pmset" -a disablesleep 0
+        sleep 1
+    fi
+    if ! flag_is No; then
+        echo "The Mac still cannot sleep, try: sudo pmset -a disablesleep 0" >&2
+        exit 1
+    fi
 }
 
 remove() {
-    quit
+    check_owner
     # Stops here if the flag cannot be cleared: the rule is still needed then.
-    sudo "$pmset" -a disablesleep 0
-    sleep 1
-    if ! flag_is No; then
-        echo "The sleep flag is still set, nothing was removed." >&2
-        exit 1
-    fi
+    quit
     sudo rm -f "$rule"
     rm -f "$HOME/Library/Logs/MacCofe.log"
     echo "Normal sleep is restored, the permission and the log are removed."
