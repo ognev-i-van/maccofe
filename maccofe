@@ -22,6 +22,7 @@ check_owner() {
     sudo -v
     if sudo test -e "$rule" && ! sudo grep -q "^$(id -un) " "$rule"; then
         echo "$rule belongs to another user, who has to run: maccofe remove" >&2
+        echo "If that account no longer exists: sudo pmset -a disablesleep 0 && sudo rm $rule" >&2
         exit 1
     fi
 }
@@ -52,16 +53,16 @@ setup() {
 }
 
 quit() {
-    if pkill -U "$(id -u)" -f "$process"; then sleep 2; fi
-    # The watchdog clears the flag, but only while the rule works.
+    # Clear the flag first: if that fails, the cup must stay visible.
     if ! flag_is No; then
-        sudo "$pmset" -a disablesleep 0
+        sudo "$pmset" -a disablesleep 0 || true
         sleep 1
     fi
     if ! flag_is No; then
-        echo "The Mac still cannot sleep, try: sudo pmset -a disablesleep 0" >&2
+        echo "The Mac still cannot sleep, MacCofe was not closed. Try: sudo pmset -a disablesleep 0" >&2
         exit 1
     fi
+    if pkill -U "$(id -u)" -f "$process"; then sleep 2; fi
 }
 
 remove() {
