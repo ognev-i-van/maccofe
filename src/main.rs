@@ -1,14 +1,15 @@
+mod permission;
 mod policy;
 mod system;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSColor,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSColor,
     NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSImageSymbolConfiguration, NSMenu,
     NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
@@ -17,6 +18,7 @@ use objc2_foundation::{
     NSProcessInfoThermalState, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, ns_string,
 };
 
+use permission::{Action, Request};
 use policy::{Decision, Input, Reason};
 use system::{Log, Readings, Watchdog};
 
@@ -49,6 +51,10 @@ struct Mode {
     /// Shown in the menu: why the mode ended or could not start.
     note: Option<String>,
     watchdog: Option<Watchdog>,
+    /// The password window that is open now.
+    request: Option<Request>,
+    /// The permission is revoked, nothing is left to do.
+    finished: bool,
     log: Log,
     logged_at: Option<Instant>,
 }
@@ -64,6 +70,8 @@ impl Mode {
             pending: None,
             note: None,
             watchdog: None,
+            request: None,
+            finished: false,
             log: Log::open(),
             logged_at: None,
         };
@@ -91,6 +99,11 @@ impl Mode {
     }
 
     fn check(&mut self) {
+        self.check_sleep();
+        self.check_request();
+    }
+
+    fn check_sleep(&mut self) {
         let was_on = self.on;
         self.refresh();
         let lid_was_closed = self.lid_was_closed;
@@ -132,7 +145,8 @@ impl Mode {
         }
     }
 
-    fn toggle(&mut self) {
+    /// Returns true if the user has to grant the permission first.
+    fn toggle(&mut self) -> bool {
         // Act on the icon the user saw, even if the check changes the state.
         let was_on = self.on;
         self.check();
@@ -140,17 +154,78 @@ impl Mode {
             if self.on {
                 self.turn_off("вручную", false);
             }
-        } else if !self.on {
+        } else if !self.on && self.request.is_none() {
+            if self.blocker().is_none() && !permission::granted() {
+                return true;
+            }
             self.turn_on();
+        }
+        false
+    }
+
+    /// Opens the password window. The result is picked up by the next checks, which keep
+    /// running meanwhile.
+    fn ask(&mut self, action: Action) {
+        if self.request.is_some() {
+            return;
+        }
+        if action == Action::Revoke && (self.on || self.pending.is_some()) {
+            self.turn_off("удаление разрешения", false);
+        }
+        self.log.write(match action {
+            Action::Grant => "прошу разрешение",
+            Action::Revoke => "удаляю разрешение",
+        });
+        match Request::start(action) {
+            Ok(request) => {
+                self.request = Some(request);
+                self.note = Some("Жду пароль администратора".to_owned());
+            }
+            Err(e) => self.request_failed(action, &e),
+        }
+    }
+
+    fn check_request(&mut self) {
+        let Some(request) = &mut self.request else { return };
+        let action = request.action;
+        let Some(result) = request.result() else { return };
+        self.request = None;
+        self.note = None;
+        match (result, action) {
+            (Err(e), _) => self.request_failed(action, &e),
+            (Ok(()), Action::Grant) => {
+                self.log.write("разрешение получено");
+                self.refresh();
+                if !self.on {
+                    self.turn_on();
+                }
+            }
+            (Ok(()), Action::Revoke) => {
+                self.log.write("разрешение удалено");
+                self.finished = true;
+            }
+        }
+    }
+
+    fn request_failed(&mut self, action: Action, error: &str) {
+        let note = match action {
+            Action::Grant => format!("Не включено: нет разрешения, {error}"),
+            Action::Revoke => format!("Разрешение не удалено: {error}"),
+        };
+        self.log.write(&note);
+        self.note = Some(note);
+    }
+
+    fn blocker(&self) -> Option<Reason> {
+        match policy::decide(&self.input(self.now.lid_closed)) {
+            Decision::Off(reason) | Decision::OffAndSleep(reason) => Some(reason),
+            Decision::Keep if !self.now.complete() => Some(Reason::SensorsFailed),
+            Decision::Keep => None,
         }
     }
 
     fn turn_on(&mut self) {
-        let blocker = match policy::decide(&self.input(self.now.lid_closed)) {
-            Decision::Off(reason) | Decision::OffAndSleep(reason) => Some(reason),
-            Decision::Keep if !self.now.complete() => Some(Reason::SensorsFailed),
-            Decision::Keep => None,
-        };
+        let blocker = self.blocker();
         let result = match blocker {
             Some(reason) => Err(describe(reason).to_owned()),
             None => self.ensure_watchdog().and_then(|()| system::set_flag(true)),
@@ -220,6 +295,7 @@ impl Mode {
 
     fn quit(&mut self) {
         self.log.write("выход");
+        self.request = None;
         if system::flag() != Some(false) {
             match system::set_flag(false) {
                 Ok(()) => self.log.write("флаг снят"),
@@ -269,6 +345,7 @@ struct Ivars {
     item: Retained<NSStatusItem>,
     mode: RefCell<Mode>,
     shown: RefCell<Option<bool>>,
+    explaining: Cell<bool>,
 }
 
 define_class!(
@@ -292,6 +369,9 @@ define_class!(
         fn tick(&self, _: &NSTimer) {
             self.ivars().mode.borrow_mut().check();
             self.show();
+            if self.ivars().mode.borrow().finished {
+                NSApplication::sharedApplication(self.mtm()).terminate(None);
+            }
         }
 
         #[unsafe(method(quit:))]
@@ -301,6 +381,12 @@ define_class!(
             if may_quit {
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
             }
+        }
+
+        #[unsafe(method(revoke:))]
+        fn revoke(&self, _: &NSObject) {
+            self.ivars().mode.borrow_mut().ask(Action::Revoke);
+            self.show();
         }
 
         #[unsafe(method(clicked:))]
@@ -315,8 +401,11 @@ define_class!(
             if menu_click {
                 self.open_menu();
             } else {
-                self.ivars().mode.borrow_mut().toggle();
+                let needs_permission = self.ivars().mode.borrow_mut().toggle();
                 self.show();
+                if needs_permission && self.explain_permission() {
+                    self.ivars().mode.borrow_mut().ask(Action::Grant);
+                }
             }
         }
     }
@@ -329,6 +418,7 @@ impl Delegate {
             item,
             mode: RefCell::new(Mode::start()),
             shown: RefCell::new(None),
+            explaining: Cell::new(false),
         });
         // SAFETY: NSObject's init has this signature.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -373,6 +463,26 @@ impl Delegate {
         button.setAccessibilityLabel(Some(&status));
     }
 
+    /// Returns true if the user agrees. No borrow of `mode` may be held here: the timer
+    /// keeps running while the window is open.
+    fn explain_permission(&self) -> bool {
+        if self.ivars().explaining.replace(true) {
+            return false;
+        }
+        let mtm = self.mtm();
+        let alert = NSAlert::new(mtm);
+        alert.setMessageText(ns_string!("Разрешить MacCofe управлять сном Mac?"));
+        alert.setInformativeText(ns_string!(
+            "macOS один раз спросит пароль администратора. MacCofe его не видит.\n\nПосле этого любая программа под вашим пользователем сможет включать и выключать сон без пароля. Других прав это не даёт.\n\nУдалить разрешение можно в меню: правый клик по чашке."
+        ));
+        alert.addButtonWithTitle(ns_string!("Разрешить"));
+        alert.addButtonWithTitle(ns_string!("Отмена"));
+        NSApplication::sharedApplication(mtm).activate();
+        let agreed = alert.runModal() == NSAlertFirstButtonReturn;
+        self.ivars().explaining.set(false);
+        agreed
+    }
+
     fn open_menu(&self) {
         let mtm = self.mtm();
         let menu = NSMenu::new(mtm);
@@ -395,13 +505,19 @@ impl Delegate {
             }
         }
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        let quit = add("Выход");
-        quit.setEnabled(true);
-        // SAFETY: `quit:` takes one object; the delegate lives as long as the app.
-        unsafe {
-            quit.setTarget(Some(self));
-            quit.setAction(Some(sel!(quit:)));
+        let command = |text: &str, action| {
+            let item = add(text);
+            item.setEnabled(true);
+            // SAFETY: the actions take one object; the delegate lives as long as the app.
+            unsafe {
+                item.setTarget(Some(self));
+                item.setAction(Some(action));
+            }
+        };
+        if permission::rule_exists() {
+            command("Удалить разрешение и выйти", sel!(revoke:));
         }
+        command("Выход", sel!(quit:));
 
         // With a menu attached the click opens it instead of calling `clicked:`.
         // No borrow of `mode` may be held here: the timer keeps running.

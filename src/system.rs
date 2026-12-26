@@ -4,7 +4,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -90,8 +90,18 @@ pub fn lid_sleeps() -> bool {
         || registry(c"IOPMrootDomain", ns_string!("AppleClamshellCausesSleep")).is_none_or(|v| v != 0)
 }
 
+/// What a finished command printed to stderr, or its exit status.
+pub fn failure(child: &mut Child, status: ExitStatus) -> String {
+    let mut text = String::new();
+    if let Some(mut stderr) = child.stderr.take() {
+        let _ = stderr.read_to_string(&mut text);
+    }
+    let text = text.trim();
+    if text.is_empty() { status.to_string() } else { text.to_owned() }
+}
+
 /// Runs a command, but never blocks the battery and heat checks for long.
-fn run(program: &str, args: &[&str]) -> Result<(), String> {
+pub fn run(program: &str, args: &[&str]) -> Result<(), String> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -103,14 +113,7 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => {
-                let mut text = String::new();
-                if let Some(mut stderr) = child.stderr.take() {
-                    let _ = stderr.read_to_string(&mut text);
-                }
-                let text = text.trim();
-                return Err(if text.is_empty() { status.to_string() } else { text.to_owned() });
-            }
+            Ok(Some(status)) => return Err(failure(&mut child, status)),
             Ok(None) if Instant::now() < deadline => sleep(Duration::from_millis(20)),
             Ok(None) => {
                 let _ = child.kill();

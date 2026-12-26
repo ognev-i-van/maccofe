@@ -14,6 +14,8 @@ maccofe
 
 Homebrew builds the app from source. `maccofe setup` asks for an administrator password once, to add `/etc/sudoers.d/maccofe`. That rule lets any program running under your user switch the system sleep flag (`pmset -a disablesleep 0` and `1`) without a password. It allows nothing else.
 
+You can skip `maccofe setup`: the app asks for the same permission on the first click, in a standard macOS password window.
+
 `maccofe` starts the app. After `brew upgrade`, restart it with `maccofe quit && maccofe`.
 
 ### From source
@@ -23,7 +25,7 @@ Needs Rust and the Xcode Command Line Tools. `./install.sh` builds the app, copi
 ## Use
 
 - **Click the cup** to turn the mode on or off. An orange steaming cup means the Mac will not sleep, an outlined cup means normal sleep.
-- **Right-click or Ctrl-click** for the status, the battery charge, the reason of the last switch-off, and Quit.
+- **Right-click or Ctrl-click** for the status, the battery charge, the reason of the last switch-off, Quit, and an item that removes the permission and quits.
 
 The mode is always off after launch. While it is on, closing the lid turns the display off, external ones too, and everything else keeps running.
 
