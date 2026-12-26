@@ -4,7 +4,7 @@ A tiny macOS menu bar app that keeps your MacBook running with the lid closed, a
 
 ## Install
 
-Needs Rust and the Xcode Command Line Tools.
+Needs macOS 15 or later, Rust and the Xcode Command Line Tools. Tested only on a MacBook Air M4 with macOS 27.
 
 ```sh
 ./install.sh
@@ -47,3 +47,7 @@ sudo pmset -a disablesleep 0
 ```
 
 Quits the app, restores normal sleep, and removes the app, the sudoers rule and the log.
+
+## License
+
+[MIT](LICENSE)
