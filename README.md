@@ -4,13 +4,21 @@ A tiny macOS menu bar app that keeps your MacBook running with the lid closed, a
 
 ## Install
 
-Needs macOS 15 or later, Rust and the Xcode Command Line Tools. Tested only on a MacBook Air M4 with macOS 27.
+Needs macOS 15 or later. Tested only on a MacBook Air M4 with macOS 27.
 
 ```sh
-./install.sh
+brew install ognev-i-van/tap/maccofe
+maccofe setup
+maccofe
 ```
 
-The script builds the app, copies it to `/Applications` and asks for an administrator password once, to add `/etc/sudoers.d/maccofe`. That rule lets any program running under your user switch the system sleep flag (`pmset -a disablesleep 0` and `1`) without a password. It allows nothing else.
+Homebrew builds the app from source. `maccofe setup` asks for an administrator password once, to add `/etc/sudoers.d/maccofe`. That rule lets any program running under your user switch the system sleep flag (`pmset -a disablesleep 0` and `1`) without a password. It allows nothing else.
+
+`maccofe` starts the app. After `brew upgrade`, restart it with `maccofe quit && maccofe`.
+
+### From source
+
+Needs Rust and the Xcode Command Line Tools. `./install.sh` builds the app, copies it to `/Applications`, adds the same rule and starts the app.
 
 ## Use
 
@@ -28,7 +36,7 @@ It turns itself off when:
 
 In the last three cases a Mac with a closed lid goes to sleep at once.
 
-**Heat warning.** A running Mac in a closed bag gets hot. The app reacts only to the critical level reported by macOS, so keep an eye on it the first few times.
+**Heat warning.** A running Mac in a closed bag gets hot. The app reacts only to the critical level reported by macOS. This cutoff has not been tested in a real bag yet, so keep an eye on the Mac.
 
 The log is in `~/Library/Logs/MacCofe.log`.
 
@@ -43,10 +51,13 @@ sudo pmset -a disablesleep 0
 ## Uninstall
 
 ```sh
-./uninstall.sh
+maccofe remove
+brew uninstall maccofe
 ```
 
-Quits the app, restores normal sleep, and removes the app, the sudoers rule and the log.
+Keep this order: `maccofe remove` quits the app, restores normal sleep, and deletes the sudoers rule and the log. `brew uninstall` alone leaves the rule in place.
+
+If you installed from source, run `./uninstall.sh` instead.
 
 ## License
 
