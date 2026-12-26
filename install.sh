@@ -33,12 +33,15 @@ echo "$(id -un) ALL=(root) NOPASSWD: $pmset -a disablesleep 0, $pmset -a disable
 /usr/sbin/visudo -cf "$work/rule"
 echo "Administrator password is needed to install $rule"
 sudo /usr/bin/install -o root -g wheel -m 0440 "$work/rule" "$rule"
-# Forget the password just entered, so that only the new rule can pass this check.
-sudo -k
-sudo -n -l "$pmset" -a disablesleep 0 >/dev/null
 
 # The running copy clears the flag when it ends.
 if pkill -U "$(id -u)" -f "^$app/Contents/MacOS/maccofe"; then sleep 2; fi
+# Forget the password just entered, so that only the new rule can pass this check.
+sudo -k
+if ! sudo -n "$pmset" -a disablesleep 0; then
+    echo "The rule in $rule does not work, the app was not installed." >&2
+    exit 1
+fi
 rm -rf "$app"
 /usr/bin/ditto "$built" "$app"
 open "$app"
