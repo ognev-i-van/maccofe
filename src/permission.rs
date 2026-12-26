@@ -1,13 +1,22 @@
-//! The sudoers rule that lets the app switch the sleep flag, granted and revoked from the app.
+//! The sudoers rule that lets the app switch the sleep flag, granted from the app.
 
 use std::process::{Child, Command, Stdio};
 
 use crate::system::{failure, run};
 
 /// Runs as root. It is built into the app and reads no files that the user could replace.
+/// There is one rule per Mac: another user's running copy needs its rule to restore sleep.
 /// sudo skips names with a dot, so the unchecked draft is never in force.
-const GRANT: &str = r#"
+const GRANT: &str = r#"set -e
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+umask 077
+rule=/etc/sudoers.d/maccofe
 draft=/etc/sudoers.d/.maccofe.new
+pmset=/usr/bin/pmset
+if [ -e "$rule" ] && ! awk -v user="$user" '$1 == user { found = 1 } END { exit !found }' "$rule"; then
+    echo "разрешение принадлежит другому пользователю этого Mac" >&2
+    exit 1
+fi
 trap 'rm -f "$draft"' EXIT
 rm -f "$draft"
 echo "$user ALL=(root) NOPASSWD: $pmset -a disablesleep 0, $pmset -a disablesleep 1" >"$draft"
@@ -17,35 +26,6 @@ echo "$user ALL=(root) NOPASSWD: $pmset -a disablesleep 0, $pmset -a disableslee
 /bin/mv -f "$draft" "$rule"
 "#;
 
-/// Keeps the rule while the flag is set: the app still needs it to restore sleep.
-const REVOKE: &str = r#"
-$pmset -a disablesleep 0
-sleep 1
-if ! /usr/sbin/ioreg -r -c IOPMrootDomain -d 1 | grep -q '"SleepDisabled" = No'; then
-    echo "флаг сна не снят, разрешение оставлено" >&2
-    exit 1
-fi
-rm -f "$rule"
-"#;
-
-/// There is one rule per Mac. Another user's running copy needs its rule to restore sleep.
-const COMMON: &str = r#"set -e
-export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-umask 077
-rule=/etc/sudoers.d/maccofe
-pmset=/usr/bin/pmset
-if [ -e "$rule" ] && ! awk -v user="$user" '$1 == user { found = 1 } END { exit !found }' "$rule"; then
-    echo "разрешение принадлежит другому пользователю этого Mac" >&2
-    exit 1
-fi
-"#;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Action {
-    Grant,
-    Revoke,
-}
-
 /// Whether the app may switch the flag without a password. Tried for real, because `sudo -l`
 /// also lists commands that need one. Call only when the flag is off or has to be cleared.
 pub fn granted() -> bool {
@@ -54,34 +34,24 @@ pub fn granted() -> bool {
     run("/usr/bin/sudo", &command).is_ok()
 }
 
-/// Whether there is a rule to revoke, working or not.
-pub fn rule_exists() -> bool {
-    std::path::Path::new("/etc/sudoers.d/maccofe").exists()
-}
-
-fn script(action: Action, user: &str) -> Result<String, String> {
+fn script(user: &str) -> Result<String, String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
     if user.is_empty() || !user.chars().all(plain) {
         return Err(format!("неподходящее имя пользователя: {user}"));
     }
-    let body = if action == Action::Grant { GRANT } else { REVOKE };
-    Ok(format!("user='{user}'\n{COMMON}{body}"))
+    Ok(format!("user='{user}'\n{GRANT}"))
 }
 
 /// The system password window. The app never sees the password.
 pub struct Request {
-    pub action: Action,
     child: Child,
 }
 
 impl Request {
-    pub fn start(action: Action) -> Result<Self, String> {
+    pub fn start() -> Result<Self, String> {
         let id = Command::new("/usr/bin/id").arg("-un").output().map_err(|e| format!("id: {e}"))?;
-        let script = script(action, String::from_utf8_lossy(&id.stdout).trim())?;
-        let prompt = match action {
-            Action::Grant => "MacCofe просит разрешение включать и выключать сон этого Mac.",
-            Action::Revoke => "MacCofe удалит своё разрешение управлять сном этого Mac.",
-        };
+        let script = script(String::from_utf8_lossy(&id.stdout).trim())?;
+        let prompt = "MacCofe просит разрешение включать и выключать сон этого Mac.";
         Command::new("/usr/bin/osascript")
             // The root shell must not inherit anything the user's other programs could set.
             .env_clear()
@@ -92,7 +62,7 @@ impl Request {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map(|child| Self { action, child })
+            .map(|child| Self { child })
             .map_err(|e| format!("osascript: {e}"))
     }
 
@@ -138,9 +108,9 @@ mod tests {
 
     #[test]
     fn user_name_cannot_inject_commands() {
-        assert!(script(Action::Grant, "john.doe-1_a").is_ok());
+        assert!(script("john.doe-1_a").is_ok());
         for name in ["", "a b", "a'; id; '", "$(id)", "a\nb", "a,ALL"] {
-            assert!(script(Action::Grant, name).is_err(), "{name:?}");
+            assert!(script(name).is_err(), "{name:?}");
         }
     }
 

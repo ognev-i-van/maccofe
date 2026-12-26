@@ -18,7 +18,7 @@ use objc2_foundation::{
     NSProcessInfoThermalState, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer, ns_string,
 };
 
-use permission::{Action, Request};
+use permission::Request;
 use policy::{Decision, Input, Reason};
 use system::{Log, Readings, Watchdog};
 
@@ -55,8 +55,6 @@ struct Mode {
     request: Option<Request>,
     /// The permission was asked for to turn the mode on, not to clear a stuck flag.
     turn_on_when_granted: bool,
-    /// The permission is revoked, nothing is left to do.
-    finished: bool,
     log: Log,
     logged_at: Option<Instant>,
 }
@@ -74,7 +72,6 @@ impl Mode {
             watchdog: None,
             request: None,
             turn_on_when_granted: false,
-            finished: false,
             log: Log::open(),
             logged_at: None,
         };
@@ -152,18 +149,21 @@ impl Mode {
     fn toggle(&mut self) -> bool {
         // Act on the icon the user saw, even if the check changes the state.
         let was_on = self.on;
-        self.check();
-        if self.finished {
-            return false;
+        // A click while the password is awaited cancels the switch-on. The check below may
+        // already pick up the granted permission.
+        let waiting = self.request.is_some();
+        if waiting && self.turn_on_when_granted {
+            self.log.write("щелчок во время запроса: после разрешения не включаю");
         }
-        self.turn_on_when_granted = !was_on;
+        self.turn_on_when_granted = !waiting && !was_on;
+        self.check();
         if was_on {
             if self.on {
                 self.turn_off("вручную", false);
             }
             // The flag was set by someone else and cannot be cleared without the permission.
             return self.pending.is_some() && self.request.is_none() && !permission::granted();
-        } else if !self.on && self.request.is_none() {
+        } else if !self.on && !waiting {
             if self.blocker().is_none() && !permission::granted() {
                 return true;
             }
@@ -174,56 +174,40 @@ impl Mode {
 
     /// Opens the password window. The result is picked up by the next checks, which keep
     /// running meanwhile.
-    fn ask(&mut self, action: Action) {
+    fn ask(&mut self) {
         if self.request.is_some() {
             return;
         }
-        if action == Action::Revoke && (self.on || self.pending.is_some()) {
-            self.turn_off("удаление разрешения", false);
-        }
-        self.log.write(match action {
-            Action::Grant => "прошу разрешение",
-            Action::Revoke => "удаляю разрешение",
-        });
-        match Request::start(action) {
+        self.log.write("прошу разрешение");
+        match Request::start() {
             Ok(request) => {
                 self.request = Some(request);
                 self.note = Some("Жду пароль администратора".to_owned());
             }
-            Err(e) => self.request_failed(action, &e),
+            Err(e) => self.request_failed(&e),
         }
     }
 
     fn check_request(&mut self) {
         let Some(request) = &mut self.request else { return };
-        let action = request.action;
         let Some(result) = request.result() else { return };
         self.request = None;
         self.note = None;
-        match (result, action) {
-            (Err(e), _) => self.request_failed(action, &e),
-            (Ok(()), Action::Grant) => {
+        match result {
+            Err(e) => self.request_failed(&e),
+            Ok(()) => {
                 self.log.write("разрешение получено");
                 self.refresh();
                 if self.turn_on_when_granted && !self.on {
                     self.turn_on();
                 }
             }
-            (Ok(()), Action::Revoke) => {
-                self.log.write("разрешение удалено");
-                self.finished = true;
-            }
         }
     }
 
-    fn request_failed(&mut self, action: Action, error: &str) {
-        let note = match action {
-            Action::Grant if self.turn_on_when_granted => {
-                format!("Не включено: нет разрешения, {error}")
-            }
-            Action::Grant => format!("Не выключено: нет разрешения, {error}"),
-            Action::Revoke => format!("Разрешение не удалено: {error}"),
-        };
+    fn request_failed(&mut self, error: &str) {
+        let what = if self.on { "Не выключено" } else { "Не включено" };
+        let note = format!("{what}: нет разрешения, {error}");
         self.log.write(&note);
         self.note = Some(note);
     }
@@ -381,9 +365,6 @@ define_class!(
         fn tick(&self, _: &NSTimer) {
             self.ivars().mode.borrow_mut().check();
             self.show();
-            if self.ivars().mode.borrow().finished {
-                NSApplication::sharedApplication(self.mtm()).terminate(None);
-            }
         }
 
         #[unsafe(method(quit:))]
@@ -393,12 +374,6 @@ define_class!(
             if may_quit {
                 NSApplication::sharedApplication(self.mtm()).terminate(None);
             }
-        }
-
-        #[unsafe(method(revoke:))]
-        fn revoke(&self, _: &NSObject) {
-            self.ivars().mode.borrow_mut().ask(Action::Revoke);
-            self.show();
         }
 
         #[unsafe(method(clicked:))]
@@ -416,7 +391,7 @@ define_class!(
                 let needs_permission = self.ivars().mode.borrow_mut().toggle();
                 self.show();
                 if needs_permission && self.explain_permission() {
-                    self.ivars().mode.borrow_mut().ask(Action::Grant);
+                    self.ivars().mode.borrow_mut().ask();
                 }
             }
         }
@@ -485,7 +460,7 @@ impl Delegate {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(ns_string!("Разрешить MacCofe управлять сном Mac?"));
         alert.setInformativeText(ns_string!(
-            "macOS один раз спросит пароль администратора. MacCofe его не видит.\n\nПосле этого любая программа под вашим пользователем сможет включать и выключать сон без пароля. Других прав это не даёт.\n\nУдалить разрешение можно в меню: правый клик по чашке."
+            "macOS один раз спросит пароль администратора. MacCofe его не видит.\n\nПосле этого любая программа под вашим пользователем сможет включать и выключать сон без пароля. Других прав это не даёт.\n\nКак удалить разрешение, написано в README на GitHub."
         ));
         alert.addButtonWithTitle(ns_string!("Разрешить"));
         alert.addButtonWithTitle(ns_string!("Отмена"));
@@ -526,9 +501,6 @@ impl Delegate {
                 item.setAction(Some(action));
             }
         };
-        if permission::rule_exists() {
-            command("Удалить разрешение и выйти", sel!(revoke:));
-        }
         command("Выход", sel!(quit:));
 
         // With a menu attached the click opens it instead of calling `clicked:`.

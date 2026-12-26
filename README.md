@@ -27,7 +27,7 @@ Needs Rust and the Xcode Command Line Tools. `./install.sh` builds the app, copi
 ## Use
 
 - **Click the cup** to turn the mode on or off. An orange steaming cup means the Mac will not sleep, an outlined cup means normal sleep.
-- **Right-click or Ctrl-click** for the status, the battery charge, the reason of the last switch-off, Quit, and an item that removes the permission and quits.
+- **Right-click or Ctrl-click** for the status, the battery charge, the reason of the last switch-off, and Quit.
 
 The mode is always off after launch. While it is on, closing the lid turns the display off, external ones too, and everything else keeps running.
 
@@ -62,6 +62,12 @@ brew uninstall maccofe
 Keep this order: `maccofe remove` quits the app, restores normal sleep, and deletes the sudoers rule and the log. `brew uninstall` alone leaves the rule in place.
 
 If you installed from source, run `./uninstall.sh` instead.
+
+If you installed from a disk image, quit the app, move it to the Trash, and delete the permission:
+
+```sh
+sudo rm /etc/sudoers.d/maccofe
+```
 
 ## License
 
