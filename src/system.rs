@@ -83,8 +83,11 @@ pub fn flag() -> Option<bool> {
 }
 
 /// What the system does by itself when the lid is closed and the flag is off.
+/// On battery it always sleeps. The system property may lag after undocking, so it
+/// decides only on external power.
 pub fn lid_sleeps() -> bool {
-    registry(c"IOPMrootDomain", ns_string!("AppleClamshellCausesSleep")).is_none_or(|v| v != 0)
+    registry(c"AppleSmartBattery", ns_string!("ExternalConnected")) == Some(0)
+        || registry(c"IOPMrootDomain", ns_string!("AppleClamshellCausesSleep")).is_none_or(|v| v != 0)
 }
 
 /// Runs a command, but never blocks the battery and heat checks for long.
@@ -150,7 +153,8 @@ pub fn sleep_now() -> Result<(), String> {
 
 /// Clears the flag when this process dies, even after `kill -9`: the kernel closes
 /// our end of the pipe and `cat` returns. Then it sends a Mac with a closed lid to sleep,
-/// because nothing watches the battery and heat any more.
+/// because nothing watches the battery and heat any more. The flag is cleared twice in case
+/// the app died while its own command to set it was still running.
 pub struct Watchdog(Child);
 
 impl Watchdog {
@@ -158,9 +162,10 @@ impl Watchdog {
         Self::with_cleanup(
             r#"/usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0
             sleep 1
-            state=$(/usr/sbin/ioreg -r -c IOPMrootDomain -d 1)
+            /usr/bin/sudo -n /usr/bin/pmset -a disablesleep 0
+            state="$(/usr/sbin/ioreg -r -c IOPMrootDomain -d 1) $(/usr/bin/pmset -g batt)"
             case $state in *'"AppleClamshellState" = Yes'*) ;; *) exit ;; esac
-            case $state in *'"AppleClamshellCausesSleep" = Yes'*) exec /usr/bin/pmset sleepnow ;; esac"#,
+            case $state in *'"AppleClamshellCausesSleep" = Yes'* | *"'Battery Power'"*) exec /usr/bin/pmset sleepnow ;; esac"#,
         )
     }
 
