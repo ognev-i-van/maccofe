@@ -34,7 +34,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 umask 077
 rule=/etc/sudoers.d/maccofe
 pmset=/usr/bin/pmset
-if [ -e "$rule" ] && ! grep -q "^$user " "$rule"; then
+if [ -e "$rule" ] && ! awk -v user="$user" '$1 == user { found = 1 } END { exit !found }' "$rule"; then
     echo "разрешение принадлежит другому пользователю этого Mac" >&2
     exit 1
 fi
@@ -49,7 +49,8 @@ pub enum Action {
 /// Whether the app may switch the flag without a password. Tried for real, because `sudo -l`
 /// also lists commands that need one. Call only when the flag is off or has to be cleared.
 pub fn granted() -> bool {
-    let command = ["-n", "/usr/bin/pmset", "-a", "disablesleep", "0"];
+    // `-k`: a recently entered password is not a permission.
+    let command = ["-k", "-n", "/usr/bin/pmset", "-a", "disablesleep", "0"];
     run("/usr/bin/sudo", &command).is_ok()
 }
 
@@ -82,6 +83,8 @@ impl Request {
             Action::Revoke => "MacCofe удалит своё разрешение управлять сном этого Mac.",
         };
         Command::new("/usr/bin/osascript")
+            // The root shell must not inherit anything the user's other programs could set.
+            .env_clear()
             .args(["-e", "on run argv"])
             .args(["-e", "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges"])
             .args(["-e", "end run", &script, prompt])

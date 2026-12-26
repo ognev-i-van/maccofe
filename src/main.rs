@@ -156,6 +156,7 @@ impl Mode {
         if self.finished {
             return false;
         }
+        self.turn_on_when_granted = !was_on;
         if was_on {
             if self.on {
                 self.turn_off("вручную", false);
@@ -177,7 +178,6 @@ impl Mode {
         if self.request.is_some() {
             return;
         }
-        self.turn_on_when_granted = !self.on;
         if action == Action::Revoke && (self.on || self.pending.is_some()) {
             self.turn_off("удаление разрешения", false);
         }
@@ -218,7 +218,10 @@ impl Mode {
 
     fn request_failed(&mut self, action: Action, error: &str) {
         let note = match action {
-            Action::Grant => format!("Не включено: нет разрешения, {error}"),
+            Action::Grant if self.turn_on_when_granted => {
+                format!("Не включено: нет разрешения, {error}")
+            }
+            Action::Grant => format!("Не выключено: нет разрешения, {error}"),
             Action::Revoke => format!("Разрешение не удалено: {error}"),
         };
         self.log.write(&note);

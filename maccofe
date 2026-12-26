@@ -20,7 +20,8 @@ flag_is() { /usr/sbin/ioreg -r -c IOPMrootDomain -d 1 | grep -q "\"SleepDisabled
 check_owner() {
     echo "An administrator password may be needed for $rule"
     sudo -v
-    if sudo test -e "$rule" && ! sudo grep -q "^$(id -un) " "$rule"; then
+    if sudo test -e "$rule" &&
+        ! sudo awk -v user="$(id -un)" '$1 == user { found = 1 } END { exit !found }' "$rule"; then
         echo "$rule belongs to another user, who has to run: maccofe remove" >&2
         echo "(or ./uninstall.sh, if it was installed from the sources)" >&2
         echo "If that account no longer exists: sudo pmset -a disablesleep 0 && sudo rm $rule" >&2

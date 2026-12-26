@@ -77,9 +77,12 @@ pub fn read() -> Readings {
     }
 }
 
-/// `Some(true)` when the system will not sleep.
+/// `Some(true)` when the system will not sleep. The property may be missing until the flag
+/// is set for the first time, which means "off" as long as its neighbours can be read.
 pub fn flag() -> Option<bool> {
-    registry(c"IOPMrootDomain", ns_string!("SleepDisabled")).map(|v| v != 0)
+    let root = |key| registry(c"IOPMrootDomain", key).map(|v| v != 0);
+    root(ns_string!("SleepDisabled"))
+        .or_else(|| root(ns_string!("AppleClamshellState")).map(|_| false))
 }
 
 /// What the system does by itself when the lid is closed and the flag is off.
@@ -129,8 +132,12 @@ pub fn set_flag(on: bool) -> Result<(), String> {
     if flag() == Some(on) {
         return Ok(());
     }
-    let value = if on { "1" } else { "0" };
-    run("/usr/bin/sudo", &["-n", "/usr/bin/pmset", "-a", "disablesleep", value])?;
+    let switch = |value| {
+        run("/usr/bin/sudo", &["-n", "/usr/bin/pmset", "-a", "disablesleep", value]).map_err(|e| {
+            if e.contains("password is required") { "нет разрешения".to_owned() } else { e }
+        })
+    };
+    switch(if on { "1" } else { "0" })?;
     let deadline = Instant::now() + Duration::from_secs(2);
     while flag() != Some(on) {
         if Instant::now() > deadline {
@@ -138,6 +145,10 @@ pub fn set_flag(on: bool) -> Result<(), String> {
             // that must follow. If the flag is still set, `sleepnow` fails and is retried.
             if !on && flag().is_none() {
                 return Ok(());
+            }
+            if on {
+                // Not confirmed is not the same as not set.
+                switch("0")?;
             }
             return Err("система не приняла флаг сна".to_owned());
         }
