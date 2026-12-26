@@ -1,0 +1,22 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Check the scripts and the app bundle
+        run: |
+          for script in maccofe *.sh; do sh -n "$script"; done
+          ./bundle.sh "$RUNNER_TEMP"
+          codesign --verify --strict "$RUNNER_TEMP/MacCofe.app"
