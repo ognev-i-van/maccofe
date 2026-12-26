@@ -22,6 +22,7 @@ check_owner() {
     sudo -v
     if sudo test -e "$rule" && ! sudo grep -q "^$(id -un) " "$rule"; then
         echo "$rule belongs to another user, who has to run: maccofe remove" >&2
+        echo "(or ./uninstall.sh, if it was installed from the sources)" >&2
         echo "If that account no longer exists: sudo pmset -a disablesleep 0 && sudo rm $rule" >&2
         exit 1
     fi
