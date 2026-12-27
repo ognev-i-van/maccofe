@@ -37,6 +37,18 @@ maccofe
 
 Homebrew builds the app from source. `maccofe setup` asks for an administrator password once, see [Permission](#permission). `maccofe` starts the app. After `brew upgrade`, restart it with `maccofe quit && maccofe`.
 
+### Disk image
+
+For Apple silicon only.
+
+1. Download the `.dmg` file from the [latest release](https://github.com/ognev-i-van/maccofe/releases/latest).
+2. Open it and drag MacCofe to Applications.
+3. Open MacCofe. macOS blocks it, because the app is not notarized by Apple.
+4. If you trust it, open System Settings > Privacy & Security, scroll down to Security, click Open Anyway and confirm. Apple describes this step [here](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unknown-developer-mh40616/mac).
+5. Click the cup. On the first click MacCofe asks for the [permission](#permission).
+
+There are no automatic updates. To update, quit MacCofe and repeat these steps with the new image.
+
 ### From source
 
 Needs Rust and the Xcode Command Line Tools.
@@ -81,7 +93,7 @@ MacCofe turns itself off when:
 
 Changing the sleep flag needs administrator rights. MacCofe adds one file, `/etc/sudoers.d/maccofe`, that lets any program running under your user run exactly two commands without a password: `pmset -a disablesleep 0` and `pmset -a disablesleep 1`. It allows nothing else.
 
-`maccofe setup` and `./install.sh` add it from the terminal. Versions after 0.1.0 can also ask for it on the first click, with Touch ID or an administrator password. The system window names `authopen`, the macOS program that creates the file. MacCofe sees neither the fingerprint nor the password.
+`maccofe setup` and `./install.sh` add it from the terminal. Without them the app asks for it on the first click, with Touch ID or an administrator password. The system window names `authopen`, the macOS program that creates the file. MacCofe sees neither the fingerprint nor the password.
 
 If the file is already there but does not work, macOS asks for the password only.
 
