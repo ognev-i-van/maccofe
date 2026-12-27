@@ -10,7 +10,7 @@ use objc2::runtime::{NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSColor,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSImageSymbolConfiguration, NSMenu,
+    NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSImageSymbolConfiguration, NSMenu,
     NSMenuItem, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{
@@ -182,7 +182,7 @@ impl Mode {
         match Request::start() {
             Ok(request) => {
                 self.request = Some(request);
-                self.note = Some("Жду пароль администратора".to_owned());
+                self.note = Some("Жду подтверждения: отпечаток или пароль".to_owned());
             }
             Err(e) => self.request_failed(&e),
         }
@@ -342,6 +342,8 @@ struct Ivars {
     mode: RefCell<Mode>,
     shown: RefCell<Option<bool>>,
     explaining: Cell<bool>,
+    /// When the cup last changed.
+    changed_at: Cell<Instant>,
 }
 
 define_class!(
@@ -378,17 +380,25 @@ define_class!(
 
         #[unsafe(method(clicked:))]
         fn clicked(&self, _: &NSObject) {
-            let menu_click = NSApplication::sharedApplication(self.mtm())
-                .currentEvent()
-                .is_some_and(|e| {
-                    e.r#type() == NSEventType::RightMouseUp
-                        || (e.r#type() == NSEventType::LeftMouseUp
-                            && e.modifierFlags().contains(NSEventModifierFlags::Control))
-                });
+            let event = NSApplication::sharedApplication(self.mtm()).currentEvent();
+            let menu_click = event.as_ref().is_some_and(|e| {
+                e.r#type() == NSEventType::RightMouseUp
+                    || (e.r#type() == NSEventType::LeftMouseUp
+                        && e.modifierFlags().contains(NSEventModifierFlags::Control))
+            });
             if menu_click {
                 self.open_menu();
             } else {
-                let needs_permission = self.ivars().mode.borrow_mut().toggle();
+                let ivars = self.ivars();
+                // The second half of a double click, or a click made while the mode was being
+                // switched, was meant for the previous cup and would undo the switch. The menu
+                // bar delivers both as new single clicks, right after the cup changes.
+                let too_soon = Duration::from_secs_f64(NSEvent::doubleClickInterval());
+                if ivars.changed_at.get().elapsed() < too_soon {
+                    ivars.mode.borrow_mut().log.write("щелчок сразу после смены чашки пропущен");
+                    return;
+                }
+                let needs_permission = ivars.mode.borrow_mut().toggle();
                 self.show();
                 if needs_permission && self.explain_permission() {
                     self.ivars().mode.borrow_mut().ask();
@@ -406,6 +416,7 @@ impl Delegate {
             mode: RefCell::new(Mode::start()),
             shown: RefCell::new(None),
             explaining: Cell::new(false),
+            changed_at: Cell::new(Instant::now()),
         });
         // SAFETY: NSObject's init has this signature.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -426,6 +437,7 @@ impl Delegate {
         if self.ivars().shown.replace(Some(mode.on)) == Some(mode.on) {
             return;
         }
+        self.ivars().changed_at.set(Instant::now());
         let Some(button) = self.ivars().item.button(self.mtm()) else { return };
         let status = NSString::from_str(mode.status());
         let symbol = if mode.on {
@@ -460,7 +472,7 @@ impl Delegate {
         let alert = NSAlert::new(mtm);
         alert.setMessageText(ns_string!("Разрешить MacCofe управлять сном Mac?"));
         alert.setInformativeText(ns_string!(
-            "macOS один раз спросит пароль администратора. MacCofe его не видит.\n\nПосле этого любая программа под вашим пользователем сможет включать и выключать сон без пароля. Других прав это не даёт.\n\nКак удалить разрешение, написано в README на GitHub."
+            "macOS один раз попросит отпечаток пальца или пароль администратора. MacCofe их не видит. В окне будет указана authopen, это системная программа macOS.\n\nПосле этого любая программа под вашим пользователем сможет включать и выключать сон без пароля. Других прав это не даёт.\n\nКак удалить разрешение, написано в README на GitHub."
         ));
         alert.addButtonWithTitle(ns_string!("Разрешить"));
         alert.addButtonWithTitle(ns_string!("Отмена"));

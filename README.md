@@ -81,14 +81,16 @@ MacCofe turns itself off when:
 
 Changing the sleep flag needs administrator rights. MacCofe adds one file, `/etc/sudoers.d/maccofe`, that lets any program running under your user run exactly two commands without a password: `pmset -a disablesleep 0` and `pmset -a disablesleep 1`. It allows nothing else.
 
-`maccofe setup` and `./install.sh` add it from the terminal. Versions after 0.1.0 can also ask for it on the first click, in a standard macOS password window. The app never sees the password.
+`maccofe setup` and `./install.sh` add it from the terminal. Versions after 0.1.0 can also ask for it on the first click, with Touch ID or an administrator password. The system window names `authopen`, the macOS program that creates the file. MacCofe sees neither the fingerprint nor the password.
+
+If the file is already there but does not work, macOS asks for the password only.
 
 <details>
 <summary>What the app shows before asking</summary>
 
 "Allow MacCofe to control the sleep of this Mac?", what the permission gives, and the buttons Cancel and Allow:
 
-<img src="docs/screenshots/permission.png" width="386" alt="Window that explains the permission">
+<img src="docs/screenshots/permission.png" width="560" alt="Window that explains the permission">
 
 </details>
 
